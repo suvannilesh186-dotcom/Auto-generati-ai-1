@@ -234,7 +234,7 @@ function attachPressAndHoldZoom(imgEl, getSrcFn, getLabelFn = null) {
 }
 
 // =========================================================
-// ONE-TIME GPU CONNECTION CONFIG & POPUP (API KEY OPTIONAL)
+// INSTANT PASTE GPU CONNECTION CONFIG & POPUP
 // =========================================================
 
 function getSavedGpuEndpoint() {
@@ -261,7 +261,9 @@ function saveGpuConnectionSettings({ endpointUrl, apiKey = '', model = '', note 
     const cleanModel = (model || '').trim();
     const cleanNote = (note || '').trim();
 
-    localStorage.setItem(GPU_ENDPOINT_STORAGE_KEY, cleanUrl);
+    if (cleanUrl) {
+        localStorage.setItem(GPU_ENDPOINT_STORAGE_KEY, cleanUrl);
+    }
     if (cleanKey) {
         localStorage.setItem(GPU_API_KEY_STORAGE_KEY, cleanKey);
     } else {
@@ -273,6 +275,12 @@ function saveGpuConnectionSettings({ endpointUrl, apiKey = '', model = '', note 
         JSON.stringify({ model: cleanModel, note: cleanNote })
     );
 
+    window.dispatchEvent(
+        new CustomEvent('agc:gpu-connected', {
+            detail: { endpointUrl: cleanUrl, model: cleanModel }
+        })
+    );
+
     return {
         endpointUrl: cleanUrl,
         apiKey: cleanKey,
@@ -281,7 +289,7 @@ function saveGpuConnectionSettings({ endpointUrl, apiKey = '', model = '', note 
     };
 }
 
-function openGpuConnectPopup(forceOpen = true) {
+function openGpuConnectPopup(forceOpen = true, autoCloseOnPaste = true) {
     if (activeGpuPopupPromise) {
         return activeGpuPopupPromise;
     }
@@ -290,7 +298,7 @@ function openGpuConnectPopup(forceOpen = true) {
         const existing = document.getElementById('agcOneTimeGpuModal');
         if (existing) existing.remove();
 
-        const currentEndpoint = getSavedGpuEndpoint() || DEFAULT_AICREDITS_IMAGE_ENDPOINT;
+        const currentEndpoint = getSavedGpuEndpoint() || '';
         const currentKey = localStorage.getItem(GPU_API_KEY_STORAGE_KEY) || '';
         const currentMeta = getSavedGpuMeta();
 
@@ -322,7 +330,7 @@ function openGpuConnectPopup(forceOpen = true) {
         overlay.innerHTML = `
             <div style="
                 width: 100%;
-                max-width: 420px;
+                max-width: 430px;
                 background: #0f172a;
                 color: #f8fafc;
                 border: 1px solid #334155;
@@ -331,41 +339,56 @@ function openGpuConnectPopup(forceOpen = true) {
                 box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
             ">
                 <div style="font-size: 17px; font-weight: 700; margin-bottom: 6px;">
-                    GPU LAB Settings (One-Time Setup)
+                    ⚡ GPU LAB — Link Connect
                 </div>
                 <div style="font-size: 12px; color: #94a3b8; line-height: 1.45; margin-bottom: 14px;">
-                    AiCredits Images API URL, API Key aur Model ID daal kar Save & Go dabayein.
+                    नया GPU / AIC पोर्ट लिंक पेस्ट करते ही यह तुरंत कनेक्ट हो जाएगा। (API Key और Model वैकल्पिक हैं)
                 </div>
 
                 <label style="display: block; font-size: 12px; color: #cbd5e1; margin-bottom: 4px;">
-                    Images / Render Endpoint URL *
+                    GPU / Port URL *
                 </label>
-                <input
-                    id="agcGpuUrlInput"
-                    type="text"
-                    value="${currentEndpoint}"
-                    placeholder="https://api.aicredits.in/v1/images/generations"
-                    style="
-                        width: 100%;
-                        box-sizing: border-box;
-                        padding: 10px 12px;
-                        margin-bottom: 10px;
-                        border-radius: 8px;
-                        border: 1px solid #475569;
-                        background: #020617;
-                        color: #f8fafc;
-                        font-size: 13px;
-                    "
-                />
+                <div style="display: flex; gap: 6px; margin-bottom: 10px;">
+                    <input
+                        id="agcGpuUrlInput"
+                        type="text"
+                        value="${currentEndpoint}"
+                        placeholder="https://xxxx-8000.proxy.runpod.net या AIC URL"
+                        style="
+                            flex: 1;
+                            box-sizing: border-box;
+                            padding: 10px 12px;
+                            border-radius: 8px;
+                            border: 1px solid #475569;
+                            background: #020617;
+                            color: #f8fafc;
+                            font-size: 13px;
+                        "
+                    />
+                    <button
+                        id="agcGpuPasteBtn"
+                        type="button"
+                        style="
+                            padding: 10px 12px;
+                            border-radius: 8px;
+                            border: 1px solid #475569;
+                            background: #1e293b;
+                            color: #f8fafc;
+                            cursor: pointer;
+                            font-size: 12px;
+                            font-weight: 600;
+                        "
+                    >Paste</button>
+                </div>
 
                 <label style="display: block; font-size: 12px; color: #cbd5e1; margin-bottom: 4px;">
-                    API Key (AiCredits Key)
+                    API Key (Optional)
                 </label>
                 <input
                     id="agcGpuKeyInput"
                     type="text"
                     value="${currentKey}"
-                    placeholder="sk-..."
+                    placeholder="sk-... (यदि ज़रूरी हो)"
                     style="
                         width: 100%;
                         box-sizing: border-box;
@@ -380,7 +403,7 @@ function openGpuConnectPopup(forceOpen = true) {
                 />
 
                 <label style="display: block; font-size: 12px; color: #cbd5e1; margin-bottom: 4px;">
-                    Model ID
+                    Model ID (Optional)
                 </label>
                 <input
                     id="agcGpuModelInput"
@@ -401,9 +424,9 @@ function openGpuConnectPopup(forceOpen = true) {
                 />
 
                 <div
-                    id="agcGpuPopupError"
-                    style="color: #f87171; font-size: 12px; min-height: 16px; margin-bottom: 10px;"
-                ></div>
+                    id="agcGpuPopupStatus"
+                    style="color: #4ade80; font-size: 12px; min-height: 16px; margin-bottom: 10px;"
+                >${currentEndpoint ? `वर्तमान लिंक: ${currentEndpoint}` : ''}</div>
 
                 <div style="display: flex; justify-content: flex-end; gap: 8px;">
                     <button
@@ -426,13 +449,13 @@ function openGpuConnectPopup(forceOpen = true) {
                             padding: 8px 16px;
                             border-radius: 8px;
                             border: none;
-                            background: #2563eb;
+                            background: #16a34a;
                             color: #ffffff;
                             font-weight: 600;
                             cursor: pointer;
                             font-size: 13px;
                         "
-                    >Save & Go</button>
+                    >Save & Connect</button>
                 </div>
             </div>
         `;
@@ -440,9 +463,10 @@ function openGpuConnectPopup(forceOpen = true) {
         document.body.appendChild(overlay);
 
         const urlInput = document.getElementById('agcGpuUrlInput');
+        const pasteBtn = document.getElementById('agcGpuPasteBtn');
         const keyInput = document.getElementById('agcGpuKeyInput');
         const modelInput = document.getElementById('agcGpuModelInput');
-        const errBox = document.getElementById('agcGpuPopupError');
+        const statusBox = document.getElementById('agcGpuPopupStatus');
         const cancelBtn = document.getElementById('agcGpuCancelBtn');
         const saveBtn = document.getElementById('agcGpuSaveBtn');
 
@@ -456,17 +480,20 @@ function openGpuConnectPopup(forceOpen = true) {
             reject(new Error('GPU connection cancelled.'));
         });
 
-        const submitPopup = () => {
-            const rawUrl = sanitizeEndpointUrl(urlInput.value || '');
+        const connectLink = (rawText, closeImmediately = false) => {
+            const rawUrl = sanitizeEndpointUrl(rawText || '');
             if (!rawUrl) {
-                errBox.textContent = 'Kripya Endpoint URL daalein.';
-                return;
+                statusBox.style.color = '#f87171';
+                statusBox.textContent = 'कृपया सही GPU / पोर्ट लिंक डालें।';
+                return false;
             }
             if (!/^https?:\/\//i.test(rawUrl)) {
-                errBox.textContent = 'URL http:// ya https:// se shuru hona chahiye.';
-                return;
+                statusBox.style.color = '#f87171';
+                statusBox.textContent = 'लिंक http:// या https:// से शुरू होना चाहिए।';
+                return false;
             }
 
+            urlInput.value = rawUrl;
             const saved = saveGpuConnectionSettings({
                 endpointUrl: rawUrl,
                 apiKey: keyInput.value || '',
@@ -474,8 +501,49 @@ function openGpuConnectPopup(forceOpen = true) {
                 note: currentMeta.note || ''
             });
 
-            cleanup();
-            resolve(saved);
+            statusBox.style.color = '#4ade80';
+            statusBox.textContent = `कनेक्ट हो गया: ${saved.endpointUrl}`;
+
+            if (closeImmediately) {
+                setTimeout(() => {
+                    cleanup();
+                    resolve(saved);
+                }, 120);
+            }
+            return saved;
+        };
+
+        // लिंक पेस्ट करते ही तुरंत कनेक्ट
+        urlInput.addEventListener('paste', (e) => {
+            const pastedFromEvent = (e.clipboardData?.getData('text') || '').trim();
+            setTimeout(() => {
+                const candidate = pastedFromEvent || urlInput.value;
+                if (candidate) {
+                    connectLink(candidate, autoCloseOnPaste);
+                }
+            }, 25);
+        });
+
+        // Paste बटन दबाने पर क्लिपबोर्ड से लेकर तुरंत कनेक्ट
+        pasteBtn.addEventListener('click', async () => {
+            try {
+                const clipText = (await navigator.clipboard.readText() || '').trim();
+                if (clipText) {
+                    connectLink(clipText, autoCloseOnPaste);
+                    return;
+                }
+            } catch (_) {}
+            urlInput.focus();
+            statusBox.style.color = '#fbbf24';
+            statusBox.textContent = 'इनपुट बॉक्स में सीधे Paste करें (Ctrl+V / Long Press)।';
+        });
+
+        const submitPopup = () => {
+            const result = connectLink(urlInput.value || '', false);
+            if (result && typeof result === 'object') {
+                cleanup();
+                resolve(result);
+            }
         };
 
         saveBtn.addEventListener('click', submitPopup);
@@ -509,7 +577,7 @@ function bindGpuLabHeaderTrigger() {
         gpuLabEl.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            openGpuConnectPopup(true).catch(() => {});
+            openGpuConnectPopup(true, true).catch(() => {});
         });
     }
 }
@@ -683,8 +751,12 @@ function formatPromptForRender(promptText, kind, refImageUrl = '', allRefUrls = 
     return `${clean}${refNote} ${qualityBoost}.`;
 }
 
-async function requestSingleGpuRender(endpoint, headers, bodyPayload) {
-    const res = await fetch(endpoint, {
+async function requestSingleGpuRender(endpoint, headers, bodyPayload, isCustomGpuServer = false, kind = '') {
+    const targetUrl = isCustomGpuServer
+        ? `${endpoint}${kind === 'scene_video_step' ? '/generate-video' : '/generate-image'}`
+        : endpoint;
+
+    const res = await fetch(targetUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify(bodyPayload)
@@ -693,8 +765,13 @@ async function requestSingleGpuRender(endpoint, headers, bodyPayload) {
     const data = await res.json().catch(() => ({}));
 
     if (!res.ok) {
-        const apiErrMsg = data?.error?.message || data?.message || '';
+        const apiErrMsg = data?.error?.message || data?.message || data?.detail || '';
         throw new Error(apiErrMsg ? `GPU error (${res.status}): ${apiErrMsg}` : `GPU error (${res.status})`);
+    }
+
+    if (data?.base64) {
+        const mimeType = data.type || (kind === 'scene_video_step' ? 'video/mp4' : 'image/png');
+        return `data:${mimeType};base64,${data.base64}`;
     }
 
     const firstItem = Array.isArray(data.data) ? data.data[0] : null;
@@ -719,7 +796,7 @@ async function requestSingleGpuRender(endpoint, headers, bodyPayload) {
 async function callGpuRenderEndpoint(promptText, kind, refImageUrl = '', allRefUrls = []) {
     let endpoint = getSavedGpuEndpoint();
     if (!endpoint) {
-        const cfg = await openGpuConnectPopup(false);
+        const cfg = await openGpuConnectPopup(false, true);
         endpoint = cfg.endpointUrl;
     }
 
@@ -744,6 +821,24 @@ async function callGpuRenderEndpoint(promptText, kind, refImageUrl = '', allRefU
     const primarySize = resolveRenderSize(promptText, kind);
     const primaryModel = meta.model || DEFAULT_AICREDITS_IMAGE_MODEL;
     const isImagesEndpoint = /\/images\/generations/i.test(endpoint);
+    const isCustomGpuServer = !isImagesEndpoint && !/aicredits\.in/i.test(endpoint);
+
+    if (isCustomGpuServer) {
+        const [wStr, hStr] = primarySize.split('x');
+        const width = parseInt(wStr, 10) || 1024;
+        const height = parseInt(hStr, 10) || 1024;
+        const customPayload = kind === 'scene_video_step'
+            ? {
+                  prompt: finalPrompt,
+                  image_base64: primaryRef && primaryRef.startsWith('data:') ? primaryRef : null
+              }
+            : {
+                  prompt: finalPrompt,
+                  width,
+                  height
+              };
+        return await requestSingleGpuRender(endpoint, headers, customPayload, true, kind);
+    }
 
     const attempts = [
         { model: primaryModel, size: primarySize },
@@ -772,7 +867,7 @@ async function callGpuRenderEndpoint(promptText, kind, refImageUrl = '', allRefU
               };
 
         try {
-            return await requestSingleGpuRender(endpoint, headers, bodyPayload);
+            return await requestSingleGpuRender(endpoint, headers, bodyPayload, false, kind);
         } catch (err) {
             lastErr = err;
         }
@@ -782,7 +877,7 @@ async function callGpuRenderEndpoint(promptText, kind, refImageUrl = '', allRefU
 }
 
 function isVideoMediaUrl(url = '') {
-    return /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(url);
+    return /^data:video\//i.test(url) || /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(url);
 }
 
 function syncReferenceImagesToScenes() {
@@ -1036,7 +1131,7 @@ function createStudioRow(item, kind, onUpdate) {
 
         if (!getSavedGpuEndpoint()) {
             try {
-                await openGpuConnectPopup(false);
+                await openGpuConnectPopup(false, true);
             } catch (popupErr) {
                 item.status = 'error';
                 item.errorMsg = popupErr?.message || 'Endpoint URL save karna zaroori hai.';
@@ -1237,7 +1332,7 @@ function triggerImportLabJsonFile() {
 
 async function ensureGpuReadyBeforeBatch() {
     if (!getSavedGpuEndpoint()) {
-        await openGpuConnectPopup(false);
+        await openGpuConnectPopup(false, true);
     }
 }
 
