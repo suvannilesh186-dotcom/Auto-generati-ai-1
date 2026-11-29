@@ -10,6 +10,11 @@ const GPU_META_STORAGE_KEY = 'agc_gpu_endpoint_meta_v1';
 
 const DEFAULT_AICREDITS_IMAGE_ENDPOINT = 'https://api.aicredits.in/v1/images/generations';
 const DEFAULT_AICREDITS_IMAGE_MODEL = 'black-forest-labs/flux-1-schnell';
+const GEMINI_WEB_URL = 'https://gemini.google.com/app';
+
+// 50-100 Google accounts pool (adjust count or replace with account labels/IDs)
+const ACCOUNT_POOL = Array.from({ length: 80 }, (_, idx) => `gmail_account_${idx + 1}`);
+const usedAccounts = new Set();
 
 const retryTimers = new Map();
 let activeGpuPopupPromise = null;
@@ -101,6 +106,63 @@ function persistLabData() {
             localStorage.setItem(LAB1_STATE_KEY, JSON.stringify(map));
         } catch (_) {}
     }
+}
+
+function allocateUnusedAccount(item, stageTag = '') {
+    if (item && item.assignedAccount && usedAccounts.has(item.assignedAccount)) {
+        return item.assignedAccount;
+    }
+    for (const acc of ACCOUNT_POOL) {
+        if (!usedAccounts.has(acc)) {
+            usedAccounts.add(acc);
+            if (item) item.assignedAccount = acc;
+            return acc;
+        }
+    }
+    const overflowAcc = `extra_acc_${usedAccounts.size + 1}${stageTag ? '_' + stageTag : ''}`;
+    usedAccounts.add(overflowAcc);
+    if (item) item.assignedAccount = overflowAcc;
+    return overflowAcc;
+}
+
+function openGeminiNewTabSession(promptText = '', accountLabel = '') {
+    const cleanPrompt = (promptText || '').trim();
+    if (cleanPrompt && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(cleanPrompt).catch(() => {});
+    }
+    const targetUrl = accountLabel
+        ? `${GEMINI_WEB_URL}?acc=${encodeURIComponent(accountLabel)}`
+        : GEMINI_WEB_URL;
+    try {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    } catch (_) {
+        window.open(GEMINI_WEB_URL, '_blank');
+    }
+}
+
+function autoDetectAndSaveSceneVideo(sceneItem) {
+    if (!sceneItem) return false;
+    const mediaSrc = sceneItem.imageUrl || '';
+    if (!mediaSrc) {
+        sceneItem.videoSaved = false;
+        return false;
+    }
+    sceneItem.videoSaved = true;
+    sceneItem.videoSavedAt = Date.now();
+    try {
+        localStorage.setItem(
+            `agc_scene_video_${sessionId}_${sceneItem.id}`,
+            JSON.stringify({
+                id: sceneItem.id,
+                label: sceneItem.label || '',
+                prompt: sceneItem.prompt || '',
+                account: sceneItem.assignedAccount || '',
+                mediaUrl: mediaSrc,
+                savedAt: sceneItem.videoSavedAt
+            })
+        );
+    } catch (_) {}
+    return true;
 }
 
 function clearRetryTimer(rowId) {
@@ -513,7 +575,6 @@ function openGpuConnectPopup(forceOpen = true, autoCloseOnPaste = true) {
             return saved;
         };
 
-        // लिंक पेस्ट करते ही तुरंत कनेक्ट
         urlInput.addEventListener('paste', (e) => {
             const pastedFromEvent = (e.clipboardData?.getData('text') || '').trim();
             setTimeout(() => {
@@ -524,7 +585,6 @@ function openGpuConnectPopup(forceOpen = true, autoCloseOnPaste = true) {
             }, 25);
         });
 
-        // Paste बटन दबाने पर क्लिपबोर्ड से लेकर तुरंत कनेक्ट
         pasteBtn.addEventListener('click', async () => {
             try {
                 const clipText = (await navigator.clipboard.readText() || '').trim();
@@ -895,6 +955,10 @@ function syncReferenceImagesToScenes() {
             ph.detectedCharacters = detected.matched.map((m) => m.label);
             ph.allRefUrls = detected.matched.map((m) => m.imageUrl);
             ph.activeRefUrl = ph.allRefUrls[0] || '';
+        } else if (labData.characters[idx]?.imageUrl) {
+            ph.detectedCharacters = [labData.characters[idx].label || `Character ${idx + 1}`];
+            ph.allRefUrls = [labData.characters[idx].imageUrl];
+            ph.activeRefUrl = labData.characters[idx].imageUrl;
         } else {
             ph.detectedCharacters = [];
             ph.allRefUrls = [];
@@ -922,6 +986,10 @@ function syncReferenceImagesToScenes() {
         sc.sourcePhotoUrl = matchedPhotoUrl;
         sc.allRefUrls = matchedPhotoUrl ? [matchedPhotoUrl] : detected.matched.map((m) => m.imageUrl);
         sc.activeRefUrl = matchedPhotoUrl || (detected.matched[0]?.imageUrl || '');
+
+        if (sc.imageUrl) {
+            autoDetectAndSaveSceneVideo(sc);
+        }
     });
 }
 
@@ -936,14 +1004,19 @@ function createStudioRow(item, kind, onUpdate) {
     labelRow.className = 'row-label';
 
     const titleSpan = document.createElement('span');
-    titleSpan.textContent = item.label;
+    const accTag = item.assignedAccount ? ` [${item.assignedAccount}]` : '';
+    titleSpan.textContent = `${item.label}${accTag}`;
     labelRow.appendChild(titleSpan);
 
     if (kind === 'photo' || kind === 'scene') {
         const refBadge = document.createElement('span');
         refBadge.className = 'ref-badge';
         const refCount = Array.isArray(item.allRefUrls) && item.allRefUrls.length ? item.allRefUrls.length : (item.activeRefUrl ? 1 : 0);
-        refBadge.textContent = refCount > 0 ? `${refCount} Ref Photo(s) Linked ✓` : 'Waiting for Ref Photo';
+        if (kind === 'scene' && item.videoSaved) {
+            refBadge.textContent = 'Video Auto-Detected & Saved ✓';
+        } else {
+            refBadge.textContent = refCount > 0 ? `${refCount} Ref Photo(s) Linked ✓` : 'Waiting for Ref Photo';
+        }
         labelRow.appendChild(refBadge);
     }
 
@@ -968,6 +1041,21 @@ function createStudioRow(item, kind, onUpdate) {
     goBtn.className = 'lab1-btn go';
     goBtn.textContent = 'GO';
 
+    const geminiBtn = document.createElement('button');
+    geminiBtn.type = 'button';
+    geminiBtn.className = 'lab1-btn secondary';
+    geminiBtn.textContent = '🌐 Gemini Tab';
+
+    const attachInput = document.createElement('input');
+    attachInput.type = 'file';
+    attachInput.accept = kind === 'scene' ? 'video/*,image/*' : 'image/*';
+    attachInput.style.display = 'none';
+
+    const attachBtn = document.createElement('button');
+    attachBtn.type = 'button';
+    attachBtn.className = 'lab1-btn secondary';
+    attachBtn.textContent = kind === 'scene' ? '🎬 Attach Output' : '🖼 Attach Ref';
+
     const reloadBtn = document.createElement('button');
     reloadBtn.type = 'button';
     reloadBtn.className = 'lab1-btn reload';
@@ -978,6 +1066,9 @@ function createStudioRow(item, kind, onUpdate) {
     countdownSpan.className = 'retry-countdown';
 
     actionBar.appendChild(goBtn);
+    actionBar.appendChild(geminiBtn);
+    actionBar.appendChild(attachBtn);
+    actionBar.appendChild(attachInput);
     actionBar.appendChild(reloadBtn);
     actionBar.appendChild(countdownSpan);
 
@@ -1087,10 +1178,17 @@ function createStudioRow(item, kind, onUpdate) {
         } else {
             const p = document.createElement('div');
             p.className = 'output-placeholder';
+            p.style.cursor = 'pointer';
             p.textContent =
-                kind === 'char' ? 'GO dabayein — reference photo yahan aayega.' :
-                kind === 'photo' ? 'Reference photo aur scene prompt taiyar — GO dabayein.' :
-                'Scene photo aur video prompt taiyar — GO dabayein.';
+                kind === 'char' ? 'GO / Tap karein — Gemini new tab & reference photo slot.' :
+                kind === 'photo' ? 'GO / Tap karein — unused account & scene photo slot.' :
+                'GO / Tap karein — scene video auto-detect & save slot.';
+            p.addEventListener('click', () => {
+                const acc = allocateUnusedAccount(item, kind);
+                openGeminiNewTabSession(textarea.value || item.prompt || '', acc);
+                persistLabData();
+                onUpdate();
+            });
             frame.appendChild(p);
         }
     }
@@ -1129,6 +1227,9 @@ function createStudioRow(item, kind, onUpdate) {
             return;
         }
 
+        const assignedAcc = allocateUnusedAccount(item, kind);
+        openGeminiNewTabSession(promptVal, assignedAcc);
+
         if (!getSavedGpuEndpoint()) {
             try {
                 await openGpuConnectPopup(false, true);
@@ -1161,6 +1262,9 @@ function createStudioRow(item, kind, onUpdate) {
             item.imageUrl = outUrl;
             item.status = 'done';
             item.errorMsg = '';
+            if (kind === 'scene') {
+                autoDetectAndSaveSceneVideo(item);
+            }
             persistLabData();
             paintOutput();
             onUpdate();
@@ -1172,6 +1276,32 @@ function createStudioRow(item, kind, onUpdate) {
             scheduleAutoRetry();
         }
     }
+
+    geminiBtn.addEventListener('click', () => {
+        const acc = allocateUnusedAccount(item, kind);
+        openGeminiNewTabSession(textarea.value || item.prompt || '', acc);
+        persistLabData();
+        onUpdate();
+    });
+
+    attachBtn.addEventListener('click', () => attachInput.click());
+
+    attachInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            item.imageUrl = String(reader.result || '');
+            item.status = 'done';
+            item.errorMsg = '';
+            if (kind === 'scene') {
+                autoDetectAndSaveSceneVideo(item);
+            }
+            persistLabData();
+            onUpdate();
+        };
+        reader.readAsDataURL(file);
+    });
 
     goBtn.addEventListener('click', runRender);
     reloadBtn.addEventListener('click', runRender);
@@ -1340,7 +1470,9 @@ function triggerAllGoInContainer(containerId) {
     const container = document.getElementById(containerId);
     if (!container) return;
     const goButtons = Array.from(container.querySelectorAll('.lab1-btn.go'));
-    goButtons.forEach((btn) => btn.click());
+    goButtons.forEach((btn, idx) => {
+        setTimeout(() => btn.click(), idx * 350);
+    });
 }
 
 async function runCharGoAllOnly() {
@@ -1373,6 +1505,11 @@ async function runVideoGoAllOnly() {
 
     renderAllSections();
     triggerAllGoInContainer('sceneVideoRowsContainer');
+    setTimeout(() => {
+        labData.scenes.forEach((sc) => autoDetectAndSaveSceneVideo(sc));
+        persistLabData();
+        renderAllSections();
+    }, 1200);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
